@@ -21,6 +21,33 @@ import numpy as np
 warnings.filterwarnings("ignore", message=".*PyTorch.*")
 warnings.filterwarnings("ignore", message=".*torch.*")
 
+# ── ARM64 Windows fix ──────────────────────────────────────────────────────
+# On Windows-ARM64 the `soundfile` wheel ships no working libsndfile.dll, so
+# `from transformers import WhisperProcessor` crashes at import time (transformers
+# hard-imports soundfile in audio_utils.py). We never use soundfile — audio is
+# decoded with PyAV and fed to the feature extractor as a raw numpy array — so we
+# inject a harmless stub BEFORE transformers is imported. The stub satisfies the
+# import + transformers' availability probe; any actual call raises clearly.
+import sys as _sys
+import importlib.machinery as _machinery
+if "soundfile" not in _sys.modules:
+    try:
+        import soundfile as _real_sf  # noqa: F401  (works if libsndfile present)
+    except Exception:
+        _sf_stub = type(_sys)("soundfile")
+        _sf_stub.__spec__ = _machinery.ModuleSpec("soundfile", loader=None)
+        _sf_stub.__version__ = "0.0.0-stub"
+        _sf_stub.SoundFile = object
+        def _sf_unavailable(*_a, **_k):
+            raise RuntimeError("soundfile unavailable on ARM64 — audio is decoded "
+                               "via PyAV; this code path should not be reached")
+        for _fn in ("read", "write", "info", "blocks"):
+            setattr(_sf_stub, _fn, _sf_unavailable)
+        _sf_stub.available_formats = lambda: {}
+        _sf_stub.available_subtypes = lambda *_a, **_k: {}
+        _sys.modules["soundfile"] = _sf_stub
+        print("[LocalWhisper] soundfile unavailable (ARM64) — installed PyAV-only stub")
+
 # Force offline — all model + processor files are local, no HF network calls
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")

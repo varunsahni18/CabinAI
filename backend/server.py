@@ -171,29 +171,19 @@ def agent3_transcribe():
         except Exception as e:
             print(f"[Agent3] Local Whisper error: {e}")
 
-    # ── Fallback 2: QGenie (for testing without audio pipeline) ──
-    if QGENIE_ENABLED and QGENIE_API_KEY:
-        try:
-            from openai import OpenAI
-            import httpx
-            qg = OpenAI(base_url=QGENIE_ENDPOINT, api_key=QGENIE_API_KEY, timeout=60,
-                        http_client=httpx.Client(verify=False))
-            resp = qg.chat.completions.create(
-                model=QGENIE_MODEL,
-                messages=[{"role": "user", "content":
-                    "Generate one realistic short voice command a driver might say "
-                    "(5-10 words). Reply with ONLY the text, no quotes."}],
-                max_tokens=30, temperature=0.7,
-            )
-            text       = (resp.choices[0].message.content or "").strip()
-            latency_ms = round((time.perf_counter() - t0) * 1000)
-            return jsonify({"text": text, "latency_ms": latency_ms, "source": "qgenie"})
-        except Exception as e:
-            print(f"[Agent3] QGenie error: {e}")
-
-    # ── Fallback 3: Mock ─────────────────────────────────────────
-    time.sleep(0.3)
-    return jsonify({"text": "play jazz music", "latency_ms": 300, "source": "mock"})
+    # ── Fallback 2: honest failure → browser Web Speech API takes over ──
+    # NOTE: we deliberately do NOT ask an LLM to "guess" a command here. Doing so
+    # fabricates a transcript unrelated to what the user said (e.g. always
+    # "turn on the AC"), which is worse than failing. Returning an error lets the
+    # frontend fall back to the browser's built-in Web Speech API.
+    print("[Agent3] AIC100 + local Distil-Whisper both unavailable — "
+          "returning error so browser Web Speech API handles STT")
+    return jsonify({
+        "error": "stt_unavailable",
+        "detail": "AIC100 and local Distil-Whisper both failed; "
+                  "use browser Web Speech API",
+        "source": "none",
+    }), 503
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +215,36 @@ def agent5_sync():
         result, latency_ms = run_sync(payload, use_mock=use_mock)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+    # ── Gate the proactive fatigue alert on the REAL on-device drowsiness ──
+    # The LLM is free to narrate, but it must not raise (or invent the numbers
+    # for) a fatigue alarm when the device's own measurements are fine. We trust
+    # the deterministic Agent-1 drowsiness series, not the LLM's claim.
+    ds_series = payload.get("attention_scores", [])  # these are drowsiness_score values
+    recent = ds_series[-30:] if ds_series else []
+    real_drowsiness = (sum(recent) / len(recent)) if recent else 0.0
+    real_attention = max(0.0, 1.0 - real_drowsiness * 1.2)
+    DROWSY_ALERT_THRESHOLD = 0.7
+
+    alert = result.get("proactive_alert") or {}
+    if real_drowsiness < DROWSY_ALERT_THRESHOLD:
+        # No real drowsiness → suppress any alarm the LLM tried to raise.
+        if alert.get("msg"):
+            print(f"[Agent5] suppressing LLM fatigue alert "
+                  f"(real drowsiness {real_drowsiness:.2f} < {DROWSY_ALERT_THRESHOLD})")
+        result["proactive_alert"] = {"msg": None, "urgency": "advisory"}
+    else:
+        # Real drowsiness IS high → keep the alert but stamp the TRUE number so
+        # the displayed score can't be a hallucination.
+        rest = (result.get("enriched_system_prompt", {}) or {}).get("recommended_rest", "a rest stop")
+        result["proactive_alert"] = {
+            "msg": (f"FATIGUE WARNING: drowsiness {real_drowsiness:.2f} "
+                    f"(attention {real_attention:.2f}). Consider a break at {rest}."),
+            "urgency": "critical" if real_drowsiness > 0.85 else "warning",
+        }
+    # Always expose the real measured numbers alongside the forecast.
+    result["measured_drowsiness"] = round(real_drowsiness, 4)
+    result["measured_attention"] = round(real_attention, 4)
 
     bus.publish("FATIGUE_FORECAST", result)
     bus.publish("SESSION_EVENT", {

@@ -1,12 +1,48 @@
 # CabinAI — Hybrid Multi-Agent VLA for Automotive In-Cabin Intelligence
 
-**SparQ 2026 Hackathon | Track: Edge + Cloud AI — Automotive | Idea #09**
+**SparQ 2026 Hackathon · Team RoboClaw · Track: Edge + Cloud AI — Automotive · Idea #09**
 
-CabinAI is a production-grade, 7-agent Vision-Language-Action (VLA) system that runs
-continuously in a vehicle to monitor driver safety, understand voice commands, recognise
-hand gestures, and provide proactive fatigue alerts — all without a persistent cloud
-connection. It ships with a full Gachibowli/Hyderabad driving simulator that ties LLM
-rest-stop recommendations directly to a live in-game map.
+> A production-grade, 7-agent Vision-Language-Action system that runs continuously in a
+> vehicle to monitor driver safety, understand voice commands, recognise hand gestures,
+> and surface proactive fatigue alerts — all without a persistent cloud connection.
+> Ships with a Gachibowli/Hyderabad driving simulator that ties LLM rest-stop
+> recommendations directly to a live in-game map.
+
+---
+
+## 🎬 Demo Video
+
+<p align="center">
+  <a href="demoVideo/cabinAI_Demo.mp4">
+    <img src="https://img.shields.io/badge/▶_Watch_Demo-cabinAI__Demo.mp4-2ea44f?style=for-the-badge" alt="Watch the demo">
+  </a>
+</p>
+
+<p align="center">
+  <video src="demoVideo/cabinAI_Demo.mp4" controls width="720">
+    Your browser does not support embedded video.
+    <a href="demoVideo/cabinAI_Demo.mp4">Download / open the demo video</a> instead.
+  </video>
+</p>
+
+📁 **File:** [`demoVideo/cabinAI_Demo.mp4`](demoVideo/cabinAI_Demo.mp4) — full end-to-end
+walk-through: live driver-camera DMS, gesture control, voice → AIC100 Whisper → Kokoro TTS,
+Gachibowli driving simulator with LLM rest-stop recommendations, and post-trip coaching.
+
+---
+
+## ✨ Highlights
+
+- **Edge-first by design** — face-mesh DMS, gesture recognition, RAG, STT and TTS all run
+  locally; the cloud path is a graceful escalation, not a dependency.
+- **Hybrid hierarchy** — small local LLM (Ollama qwen2:7b) handles fast intents; AIC100
+  Qwen3-VL-32B + gpt-oss-20b handle proactive fatigue forecasts and complex coaching.
+- **Multi-level fallback chains** — every agent degrades cleanly across 3+ tiers so the
+  cabin never goes silent if VPN, NPU, or models are unavailable.
+- **Safety pre-emption** — the ZeroClaw bus suspends all non-safety traffic the instant
+  `drowsiness_score > 0.7`.
+- **Living demo** — Gachibowli ORR driving simulator with 17 real landmarks, fault
+  injection, fleet telemetry, and a post-trip coaching report.
 
 ---
 
@@ -287,17 +323,26 @@ cabinai/
 
 ---
 
-## Hackathon Judging Criteria
+## Troubleshooting
 
-| Criterion | CabinAI's answer |
+| Symptom | Fix |
 |---|---|
-| **Innovation** | Only system combining edge NPU DMS + on-device ONNX TTS/STT + hybrid cloud LLM + live driving simulator tied to LLM map recommendations |
-| **Impact** | Drowsy driving causes ~20% of fatal crashes; zero cloud dependency for safety-critical path; works offline |
-| **Demo Maturity** | Live camera, live mic, real AIC100 calls, gesture control, Hyderabad driving sim, post-trip coaching — all simultaneously |
-| **Code Quality** | 74 Python + 16 browser tests on Python 3.12, typed backend, graceful multi-level fallback chains per agent |
+| `ModuleNotFoundError` on startup | You're on the wrong Python — use `.venv312\Scripts\python.exe` |
+| Whisper / Agent 5 / Agent 6 time out | Cisco AnyConnect VPN to `hydra.qualcomm.net` not connected |
+| TTS silent or robotic | Kokoro model files missing — run `git lfs pull` or download manually |
+| Frontend stale after edit | Hard-refresh the tab (`Ctrl+Shift+R`) — JS is served raw, not built |
+| Port 5000 already in use | `run.ps1` kills it automatically; otherwise `Get-NetTCPConnection -LocalPort 5000` |
 
 ---
 
-## License
+## Documentation
 
-Internal hackathon submission — Qualcomm SparQ 2026.
+- [`CODEBASE_STATE.md`](CODEBASE_STATE.md) — ground-truth architecture, agent inventory,
+  API contracts, fallback chains, completed/remaining feature list.
+- [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) — prioritised roadmap with effort
+  estimates and risks.
+- [`CabinAI_Hybrid_Orchestration_Deep_Dive.pdf`](CabinAI_Hybrid_Orchestration_Deep_Dive.pdf)
+  — design narrative for the orchestration layer.
+
+---
+
