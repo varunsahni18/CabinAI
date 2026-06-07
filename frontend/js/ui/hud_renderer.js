@@ -65,6 +65,25 @@ function initHUDRenderer(bus) {
             }
         }
 
+        // Vote consensus badge next to DROWSY metric
+        const drowsyValEl = EL('drowsiness-val');
+        if (drowsyValEl) {
+            const existingBadge = drowsyValEl.parentElement?.querySelector('.vote-badge');
+            if (existingBadge) existingBadge.remove();
+            const level = bus.getState().alert_consensus_level || 'STANDARD';
+            if (level === 'L2_CONSENSUS') {
+                const badge = document.createElement('span');
+                badge.className = 'vote-badge vote-l2';
+                badge.textContent = '✓ ALL AGREE';
+                drowsyValEl.insertAdjacentElement('afterend', badge);
+            } else if (level === 'L1_DISAGREE') {
+                const badge = document.createElement('span');
+                badge.className = 'vote-badge vote-l1';
+                badge.textContent = '△ SPLIT';
+                drowsyValEl.insertAdjacentElement('afterend', badge);
+            }
+        }
+
         // Face detected indicator
         if (EL('face-status')) {
             EL('face-status').textContent  = data.face_detected ? '● FACE DETECTED' : '○ NO FACE';
@@ -83,17 +102,24 @@ function initHUDRenderer(bus) {
         if (EL('rest-val'))
             EL('rest-val').textContent = data.enriched_system_prompt?.recommended_rest || '—';
 
-        // Proactive alert + audio
+        // Proactive alert + audio — only fire when driving AND voice agent is idle
         const pa   = data.proactive_alert;
         const paEl = EL('proactive-alert');
+        const isDriving = window._game && !window._game.state.paused;
         if (paEl && pa?.msg) {
-            paEl.textContent  = '🔮 ' + pa.msg;
+            // Shorten the displayed message so it doesn't take over the whole UI
+            const shortMsg = pa.msg.length > 80 ? pa.msg.slice(0, 80) + '…' : pa.msg;
+            paEl.textContent  = '🔮 ' + shortMsg;
             paEl.className    = `alert-box alert-${pa.urgency || 'advisory'}`;
             paEl.style.display = 'block';
-            if (pa.msg !== _lastProactiveMsg) {
+            if (isDriving && pa.msg !== _lastProactiveMsg) {
                 _lastProactiveMsg = pa.msg;
                 if (window.playAlertBeep) playAlertBeep(pa.urgency || 'advisory');
-                if (window.speakResponse) speakResponse(pa.msg);
+                // Speak a short version only (first sentence), don't interrupt ongoing conversation
+                if (window.speakResponse) {
+                    const speakText = pa.msg.split(/[.!?]/)[0].trim().slice(0, 100);
+                    speakResponse(speakText);
+                }
             }
         } else if (paEl) {
             paEl.style.display = 'none';

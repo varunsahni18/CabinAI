@@ -27,6 +27,35 @@ let _ttsQueue = Promise.resolve();
 let _lastSpoken = '';
 let _lastSpokenTs = 0;
 let _currentAudio = null;
+let _ttsPlaying = false;  // true while audio is actively playing
+
+async function speakResponse(text) {
+    if (_ttsMuted || !text) return;
+    text = String(text).trim();
+    if (!text) return;
+
+    // De-duplicate: skip if exact same text was spoken in the last 8s
+    const now = Date.now();
+    if (text === _lastSpoken && (now - _lastSpokenTs) < 8000) return;
+    _lastSpoken   = text;
+    _lastSpokenTs = now;
+
+    // Queue this utterance behind any currently-playing one
+    _ttsQueue = _ttsQueue.then(() => _speakImmediate(text)).catch(() => {});
+    return _ttsQueue;
+}
+
+// speakAlert: for game fault alerts — interrupt if something is already playing
+// to avoid old speech finishing long after the alert fires.
+function speakAlert(text) {
+    if (_ttsMuted || !text) return;
+    // Stop anything currently playing
+    if (_currentAudio) { try { _currentAudio.pause(); } catch (_) {} _currentAudio = null; }
+    try { window.speechSynthesis?.cancel(); } catch (_) {}
+    // Reset queue and play immediately
+    _ttsQueue = Promise.resolve().then(() => _speakImmediate(text)).catch(() => {});
+}
+window.speakAlert = speakAlert;
 
 async function speakResponse(text) {
     if (_ttsMuted || !text) return;
@@ -45,44 +74,104 @@ async function speakResponse(text) {
 }
 
 async function _speakImmediate(text) {
-    // Stop anything still playing (defensive — shouldn't happen with queue)
     try { if (_currentAudio) { _currentAudio.pause(); _currentAudio = null; } } catch (_) {}
     try { window.speechSynthesis?.cancel(); } catch (_) {}
 
-    // Try MeloTTS-EN via AIC100 first
-    if (await _tryMeloTTS(text)) return;
+    // Split into sentences for streaming perception
+    const sentences = text.match(/[^.!?]+[.!?]*/g) || [text];
+    const chunks = sentences.map(s => s.trim()).filter(s => s.length > 3);
+    if (chunks.length <= 1) {
+        // Short text: send as-is
+        if (await _tryMeloTTS(text)) return;
+        return _speakFallback(text);
+    }
+    // Multi-sentence: play first, then queue the rest
+    for (const chunk of chunks) {
+        if (!(await _tryMeloTTS(chunk))) {
+            await _speakFallback(chunk);
+        }
+    }
+}
 
-    // Fallback: Web Speech API — wait for it to finish before resolving
+// ── TTS voice selection ───────────────────────────────────────────────────
+// We always want a consistent female voice.
+// Primary: Kokoro af_bella (via /api/tts/speak).
+// Fallback: browser speechSynthesis — force a female voice so it matches Kokoro.
+let _femaleVoice = null;  // resolved once on first use
+
+function _getFemaleBrowserVoice() {
+    if (_femaleVoice) return _femaleVoice;
+    const voices = window.speechSynthesis?.getVoices() || [];
+    // Preference order: Microsoft Zira (Win11), Google UK English Female, any female
+    const preferred = [
+        /zira/i, /jenny/i, /aria/i,
+        /google uk.*female/i, /google.*female/i,
+        /female/i, /woman/i,
+        /en.*us.*f/i, /en.*gb.*f/i,
+        /en-us/i, /en-gb/i,   // last resort: any English voice
+    ];
+    for (const pat of preferred) {
+        const v = voices.find(v => pat.test(v.name) && v.lang.startsWith('en'));
+        if (v) { _femaleVoice = v; return v; }
+    }
+    // Absolute fallback: first English voice
+    _femaleVoice = voices.find(v => v.lang.startsWith('en')) || null;
+    return _femaleVoice;
+}
+
+async function _speakFallback(text) {
     if (!window.speechSynthesis) return;
+    // Resolve the female voice — voices may not be loaded yet on first call
+    if (!_femaleVoice) {
+        await new Promise(resolve => {
+            if (window.speechSynthesis.getVoices().length > 0) { resolve(); return; }
+            window.speechSynthesis.addEventListener('voiceschanged', resolve, { once: true });
+            setTimeout(resolve, 1500); // if event never fires
+        });
+    }
     return new Promise((resolve) => {
-        const utt  = new SpeechSynthesisUtterance(text);
-        utt.rate   = 1.1;
+        const utt   = new SpeechSynthesisUtterance(text);
+        const voice = _getFemaleBrowserVoice();
+        if (voice) utt.voice = voice;
+        utt.lang   = 'en-US';
+        utt.rate   = 1.05;
+        utt.pitch  = 1.1;   // slightly higher → more feminine
         utt.volume = 0.9;
-        utt.onend = () => resolve();
+        utt.onend  = () => resolve();
         utt.onerror = () => resolve();
         window.speechSynthesis.speak(utt);
-        // Safety timeout
-        setTimeout(resolve, 12000);
+        setTimeout(resolve, 15000);
     });
 }
 
 async function _tryMeloTTS(text) {
     try {
+        const langEl = document.getElementById('lang-select');
+        const lang   = (langEl && langEl.value) ? langEl.value : 'en';
         const resp = await fetch(`${BACKEND_URL}/api/tts/speak`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: text.slice(0, 500) }),
-            signal: AbortSignal.timeout(12000),
+            body: JSON.stringify({ text: text.slice(0, 500), language: lang }),
+            // 6s timeout: fast fail so female browser fallback kicks in quickly
+            signal: AbortSignal.timeout(6000),
         });
         if (!resp.ok) return false;
         const blob = await resp.blob();
         if (!blob || blob.size < 100) return false;
         const url   = URL.createObjectURL(blob);
         const audio = new Audio(url);
-        audio.onended = () => URL.revokeObjectURL(url);
-        await audio.play().catch(() => {});
+        _currentAudio = audio;
+        // MUST await completion — without this the next sentence starts while this one
+        // is still playing, creating the male+female overlap the user heard.
+        await new Promise((resolve) => {
+            audio.onended  = () => { URL.revokeObjectURL(url); _currentAudio = null; resolve(); };
+            audio.onerror  = () => { URL.revokeObjectURL(url); _currentAudio = null; resolve(); };
+            audio.play().catch(() => { URL.revokeObjectURL(url); _currentAudio = null; resolve(); });
+            setTimeout(() => { URL.revokeObjectURL(url); _currentAudio = null; resolve(); }, 30000);
+        });
         return true;
     } catch (_) {
+        _currentAudio = null;
         return false;
     }
 }
@@ -218,13 +307,33 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // ── 10. Driving game ─────────────────────────────────────────────
-    // Defer until after first layout so canvas dimensions are known
-    requestAnimationFrame(() => initDrivingGame());
+    // Defer until after first layout so canvas dimensions are known.
+    // The 3D game needs window.THREE (loaded as an ESM module → 'three-ready' event).
+    // Wait for it unless ?game=2d forced the legacy renderer.
+    (function startGameWhenReady() {
+        const force2D = new URLSearchParams(location.search).get('game') === '2d';
+        const go = () => requestAnimationFrame(() => initDrivingGame());
+        if (force2D || window.THREE) { go(); return; }
+        let started = false;
+        const once = () => { if (started) return; started = true; go(); };
+        window.addEventListener('three-ready', once, { once: true });
+        // Fallback: if THREE never arrives in 4s, start anyway (will use 2D class if 3D unavailable)
+        setTimeout(once, 4000);
+    })();
 
     // ── 11. Demo mode auto-trigger ───────────────────────────────────
     if (_demoMode) {
-        appLog('[Demo] Demo mode active — auto-triggering pipeline in 3s');
-        setTimeout(runDemoScript, 3000);
+        appLog('[Demo] Demo mode active — will trigger pipeline when driving starts');
+        // Wait until the user actually starts driving before firing the demo script.
+        // This prevents false Agent 6 queries + TTS on page load.
+        const _waitForDrive = () => {
+            if (_game && !_game.state.paused) {
+                setTimeout(runDemoScript, 2000);
+            } else {
+                setTimeout(_waitForDrive, 500);
+            }
+        };
+        _waitForDrive();
     }
 
     // ── 12. Game fault injection / clear toggle ────────────────────
@@ -266,32 +375,45 @@ document.addEventListener('DOMContentLoaded', async () => {
         _game.setWeather(weathers[(cur + 1) % weathers.length]);
     });
 
+    // Camera preset cycle: Cockpit → Hood → Chase
+    const _camPresets = ['cockpit', 'hood', 'chase'];
+    const _camLabels  = { cockpit: '🎥 Cockpit', hood: '🎥 Hood', chase: '🎥 Chase' };
+    let _camIdx = 0;
+    document.getElementById('game-cam-btn')?.addEventListener('click', () => {
+        if (!_game) return;
+        _camIdx = (_camIdx + 1) % _camPresets.length;
+        const preset = _camPresets[_camIdx];
+        if (typeof _game.setCamPreset === 'function') _game.setCamPreset(preset);
+        const btn = document.getElementById('game-cam-btn');
+        if (btn) btn.textContent = _camLabels[preset];
+        appLog(`[Game] Camera: ${preset}`);
+    });
+
     appLog('CabinAI ready');
 
     // ── Startup greeting (gated on first user interaction — browser autoplay policy) ──
     setupStartupGreeting();
 });
 
-const GREETING_TEXT =
-    "Hello, how are you doing? I am CabinAI, your in-vehicle assistant. " +
-    "I monitor your alertness, answer questions about your vehicle, and help keep you safe on the road. " +
-    "How can I assist you today?";
+const GREETING_TEXT = "CabinAI ready. I am monitoring your alertness and will alert you about vehicle faults and rest stops.";
 
 let _greeted = false;
 function setupStartupGreeting() {
     const greet = () => {
         if (_greeted) return;
         _greeted = true;
-        // Resume AudioContext (gesture unlocks it) then speak
         try { if (window._getAudioCtx) window._getAudioCtx(); } catch (_) {}
         appLog('[CabinAI] Greeting');
-        speakResponse(GREETING_TEXT);
+        // Send greeting as ONE TTS call (no sentence chunking) so it comes out as
+        // a single Kokoro synthesis = one voice, fast.
+        _ttsQueue = _ttsQueue.then(() => _tryMeloTTS(GREETING_TEXT).then(ok => {
+            if (!ok) _speakFallback(GREETING_TEXT);
+        })).catch(() => {});
         const transcriptEl = document.getElementById('response-display');
         if (transcriptEl) transcriptEl.textContent = GREETING_TEXT;
         window.removeEventListener('click', greet);
         window.removeEventListener('keydown', greet);
     };
-    // Fire on the very first interaction anywhere on the page
     window.addEventListener('click', greet, { once: false });
     window.addEventListener('keydown', greet, { once: false });
 }
@@ -322,7 +444,13 @@ function initDrivingGame() {
         });
     });
 
-    _game = new DrivingGame(gameCanvas, bus);
+    // Use the 3D game when THREE is available; otherwise fall back to the legacy 2D class.
+    let GameClass = window.DrivingGame;
+    if (window.DrivingGame3D && !window.THREE) {
+        appLog('[Game] THREE.js unavailable — using 2D fallback renderer');
+        GameClass = window.DrivingGame2D || window.DrivingGame;
+    }
+    _game = new GameClass(gameCanvas, bus);
 
     const drowsyBadge = document.getElementById('cockpit-drowsy-badge');
 
@@ -352,8 +480,64 @@ function initDrivingGame() {
         } catch (_) {}
     });
 
+    // SAFETY_FLOOR_HIT — deterministic voice commands bypass LLM entirely
+    bus.subscribe('SAFETY_FLOOR_HIT', result => {
+        if (!_game) return;
+        cockpitLog(`[SafetyFloor] ${result.action}: ${result.label} (${result.latency_ms}ms)`, 'ok');
+        switch (result.action) {
+            case 'GAME_JUMP':
+                _game.jumpToSegment(result.value);
+                break;
+            case 'GAME_SPEED':
+                _game.state.targetSpeed = Math.max(0, Math.min(200, (_game.state.targetSpeed || 0) + result.value));
+                break;
+            case 'GAME_STOP':
+                _game.stopDriving();
+                break;
+            case 'GAME_WEATHER':
+                _game.setWeather(result.value);
+                break;
+            case 'GAME_PAUSE':
+                _game.stopDriving();
+                break;
+            case 'GAME_RESUME':
+                _game.startDriving();
+                break;
+        }
+    });
+
     // Start game render loop (paused by default)
     _game.start();
+
+    // Proactive 90-minute driving nudge: check every 60s, fire when distance > 50km and drowsy
+    setInterval(() => {
+        if (!_game || _game.state.paused) return;
+        const s = _game.state;
+        const drowsiness = bus.getState().drowsiness_score;
+        if (s.distance > 50 && drowsiness > 0.5) {
+            const restTypes = ['rest', 'parking', 'gas', 'emergency'];
+            let nearestName = 'Biodiversity Junction';
+            let nearestDist = 0;
+            for (let off = 1; off <= HYDERABAD_ROUTE.length; off++) {
+                const seg = HYDERABAD_ROUTE[(s.routeIdx + off) % HYDERABAD_ROUTE.length];
+                if (restTypes.includes(seg.type)) {
+                    nearestName = seg.name;
+                    nearestDist = (off * 0.4).toFixed(1);
+                    break;
+                }
+            }
+            const msg = `You have been driving ${Math.floor(s.distance)} km. ${nearestName} has rest facilities ${nearestDist} km ahead. Should I navigate there?`;
+            if (window.speakResponse) window.speakResponse(msg);
+            const panel = document.getElementById('game-llm-panel');
+            if (panel) panel.textContent = msg;
+        }
+    }, 60000);
+
+    // Bus handlers for voice-commanded game control events
+    bus.subscribe('GAME_JUMP_REQUEST', d => { if (_game && d.idx != null) _game.jumpToSegment(d.idx); });
+    bus.subscribe('GAME_SPEED_REQUEST', d => { if (_game) _game.state.targetSpeed = Math.max(0, Math.min(200, (_game.state.targetSpeed || 0) + (d.delta || 0))); });
+    bus.subscribe('GAME_WEATHER_REQUEST', d => { if (_game && d.weather) _game.setWeather(d.weather); });
+    bus.subscribe('GAME_TOGGLE_REQUEST', () => { if (_game) _game.togglePause?.(); });
 
     // LLM rest recommendations → game + cockpit metric
     bus.subscribe('FATIGUE_FORECAST', data => {

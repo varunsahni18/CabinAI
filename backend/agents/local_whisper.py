@@ -125,7 +125,7 @@ def _load_hf():
         return None
 
 
-def transcribe_bytes(audio_bytes: bytes, mime_type: str = "audio/webm") -> tuple[str, float]:
+def transcribe_bytes(audio_bytes: bytes, mime_type: str = "audio/webm", language: str = "en") -> tuple[str, float]:
     """Returns (transcript, latency_ms)."""
     t0 = time.perf_counter()
 
@@ -137,21 +137,27 @@ def transcribe_bytes(audio_bytes: bytes, mime_type: str = "audio/webm") -> tuple
         # Try ONNX path first (faster on NPU)
         ort_sessions = _load_ort()
         if ort_sessions:
-            text = _transcribe_onnx(samples, ort_sessions)
+            text = _transcribe_onnx(samples, ort_sessions, language=language)
             if text:
                 return text.strip(), round((time.perf_counter() - t0) * 1000)
 
         # Fallback to HF transformers
         pipe = _load_hf()
         if pipe:
-            result = pipe({"raw": samples, "sampling_rate": _SAMPLE_RATE})
+            # Set forced_decoder_ids for non-English languages
+            generate_kwargs = {}
+            if language in ("hi", "te"):
+                generate_kwargs["language"] = language
+                generate_kwargs["task"] = "transcribe"
+            result = pipe({"raw": samples, "sampling_rate": _SAMPLE_RATE},
+                          generate_kwargs=generate_kwargs if generate_kwargs else None)
             text   = (result.get("text") or "").strip()
             return text, round((time.perf_counter() - t0) * 1000)
 
     return "", round((time.perf_counter() - t0) * 1000)
 
 
-def _transcribe_onnx(samples: np.ndarray, sessions) -> str:
+def _transcribe_onnx(samples: np.ndarray, sessions, language: str = "en") -> str:
     """Run encoder-decoder ONNX inference with greedy decoding."""
     try:
         processor = _get_processor()
@@ -166,13 +172,13 @@ def _transcribe_onnx(samples: np.ndarray, sessions) -> str:
         enc_out     = enc_session.run(["last_hidden_state"], {"input_features": input_features})
         last_hidden = enc_out[0]
 
-        # Whisper forced decoder prompt: <|startoftranscript|><|en|><|transcribe|><|notimestamps|>
-        sot = tok.convert_tokens_to_ids("<|startoftranscript|>")
-        en  = tok.convert_tokens_to_ids("<|en|>")
-        tr  = tok.convert_tokens_to_ids("<|transcribe|>")
-        nots= tok.convert_tokens_to_ids("<|notimestamps|>")
-        eos = tok.eos_token_id
-        generated = [t for t in [sot, en, tr, nots] if t is not None]
+        # Whisper forced decoder prompt tokens depend on language
+        sot  = tok.convert_tokens_to_ids("<|startoftranscript|>")
+        lang_token = tok.convert_tokens_to_ids(f"<|{language}|>") if language != "en" else tok.convert_tokens_to_ids("<|en|>")
+        tr   = tok.convert_tokens_to_ids("<|transcribe|>")
+        nots = tok.convert_tokens_to_ids("<|notimestamps|>")
+        eos  = tok.eos_token_id
+        generated = [t for t in [sot, lang_token, tr, nots] if t is not None]
 
         for _ in range(200):
             dec_input = np.array([generated], dtype=np.int64)

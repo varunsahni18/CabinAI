@@ -6,7 +6,7 @@ load_dotenv()
 # ── QAIC Inference Gateway ─────────────────────────────────────────────────────
 HYDRA_BASE_URL = os.getenv(
     "HYDRA_BASE_URL",
-    "https://dev.apigwx-op.qualcomm.com/aips/sparq/api/v1"
+    "https://your-inference-gateway.example.com/aips/sparq/api/v1"
 )
 APIGEE_TOKEN = os.getenv(
     "APIGEE_TOKEN",
@@ -31,18 +31,19 @@ OLLAMA_MODEL      = os.getenv("OLLAMA_MODEL", "qwen2:7b")
 QWEN7B_MODEL_PATH = os.getenv("QWEN7B_MODEL_PATH", "")
 
 # ── QGenie fallback ───────────────────────────────────────────────────────────
-QGENIE_ENABLED  = os.getenv("QGENIE_ENABLED", "false").lower() == "true"
-QGENIE_API_KEY  = os.getenv("QGENIE_API_KEY", "")
-QGENIE_ENDPOINT = os.getenv("QGENIE_ENDPOINT", "https://qgenie-chat.qualcomm.com/v1")
-QGENIE_MODEL    = os.getenv("QGENIE_MODEL",    "anthropic::claude-4-5-sonnet")
+CLOUD_LLM_ENABLED  = os.getenv("CLOUD_LLM_ENABLED", "false").lower() == "true"
+CLOUD_LLM_API_KEY  = os.getenv("CLOUD_LLM_API_KEY", "")
+CLOUD_LLM_ENDPOINT = os.getenv("CLOUD_LLM_ENDPOINT", "https://your-cloud-llm.example.com/v1")
+CLOUD_LLM_MODEL    = os.getenv("CLOUD_LLM_MODEL",    "anthropic::claude-4-5-sonnet")
 
 # ── Local on-device models (Snapdragon X Elite, always available after warm-up) ─
 # STT: distil-whisper/distil-small.en via HuggingFace transformers + torch CPU
 # TTS: Kokoro-ONNX via kokoro-onnx package
 LOCAL_WHISPER_ENABLED = os.getenv("LOCAL_WHISPER_ENABLED", "true").lower() == "true"
 LOCAL_TTS_ENABLED     = os.getenv("LOCAL_TTS_ENABLED",    "true").lower() == "true"
-LOCAL_TTS_VOICE       = os.getenv("LOCAL_TTS_VOICE",      "af_heart")
+LOCAL_TTS_VOICE       = os.getenv("LOCAL_TTS_VOICE",      "af_bella")  # warm/natural; af_heart sounded robotic
 WHISPER_ONNX_PATH     = os.getenv("WHISPER_ONNX_PATH", "")  # legacy path
+STT_LANGUAGE          = os.getenv("STT_LANGUAGE",         "en")  # default language for STT (en/hi/te)
 
 # ── Flask ──────────────────────────────────────────────────────────────────────
 FLASK_PORT  = int(os.getenv("FLASK_PORT", 5000))

@@ -25,7 +25,8 @@ env/
 *.pfx
 *.p12
 
-# ── Model cache files (not the models themselves) ────────────────────────────
+# ── Model files (large ONNX weights) ─────────────────────────────────────────
+models/**/*.onnx
 models/.pytest_cache/
 models/**/.cache/
 models/*.zip
@@ -106,3 +107,4 @@ test_tts_output.wav
 *.dll
 *.lib
 *.exp
+tts_samples/

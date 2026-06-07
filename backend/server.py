@@ -27,19 +27,25 @@ from flask_cors import CORS
 
 from backend.config import (
     FLASK_PORT, FLASK_DEBUG, AGENT4_BACKEND, OLLAMA_BASE_URL, OLLAMA_MODEL,
-    LOCAL_WHISPER_ENABLED, LOCAL_TTS_ENABLED, LOCAL_TTS_VOICE,
+    LOCAL_WHISPER_ENABLED, LOCAL_TTS_ENABLED, LOCAL_TTS_VOICE, STT_LANGUAGE,
 )
 from backend.orchestrator.zeroclaw_bus import bus
 from backend.orchestrator.query_router import route_query, extract_features
+from backend.orchestrator.safety_floor import dispatch as _safety_dispatch
+from backend.orchestrator.vote_fusion import classify as _vote_classify
+from backend.orchestrator.npu_health import NPUHealthPredictor
 from backend.agents.session_buffer import SessionBuffer
 from backend.agents.agent5_proactive import run_sync
 from backend.agents.agent6_complex import handle_complex_query, generate_coaching_report
 from backend.agents.agent7_rag import get_rag, CONFIDENCE_THRESHOLD
+from backend.audit_log import log_egress
+from backend.phi_redactor import redact as _phi_redact
 
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
 
 session_buffer = SessionBuffer()
+_npu_predictor = NPUHealthPredictor()
 
 # Pre-warm Agent 7 RAG + local models in background
 def _prewarm_rag():
@@ -83,10 +89,27 @@ def update_state():
     # Auto-detect: GAME_STATE has 'game_speed', PERCEPTION has attention/drowsiness
     if isinstance(data, dict) and ("game_speed" in data or "game_location" in data):
         bus.publish("GAME_STATE", data)
+        # Publish per-game bus events so frontend game subscribers receive them via SSE
+        if "game_action" in data:
+            action = data["game_action"]
+            if action == "GAME_JUMP" and data.get("idx") is not None:
+                bus.publish("GAME_JUMP_REQUEST", {"idx": data["idx"]})
+            elif action == "GAME_SPEED" and data.get("delta") is not None:
+                bus.publish("GAME_SPEED_REQUEST", {"delta": data["delta"]})
+            elif action == "GAME_WEATHER" and data.get("weather"):
+                bus.publish("GAME_WEATHER_REQUEST", {"weather": data["weather"]})
+            elif action == "GAME_TOGGLE":
+                bus.publish("GAME_TOGGLE_REQUEST", {})
     else:
         bus.publish("PERCEPTION_UPDATE", data)
         if "landmarks" in data:
             session_buffer.maybe_sample(data["landmarks"], data)
+        # Vote fusion: compute consensus level after drowsiness update
+        rule_v = bus.state.get('drowsiness_score', 0) > 0.7
+        ml_v   = float(bus.state.get('drowsiness_score', 0))
+        llm_v  = None
+        level  = _vote_classify(rule_v, ml_v, llm_v)
+        bus.state['alert_consensus_level'] = level
     return jsonify({"ok": True})
 
 
@@ -95,7 +118,7 @@ def update_state():
 # Fallback chain:
 #   1. AIC100 openai/whisper-large-v3-turbo (primary, best quality)
 #   2. Local Distil-Whisper via transformers (offline, ~2-5s on CPU)
-#   3. QGenie claude-4-5-sonnet (if QGENIE_ENABLED — stub for testing)
+#   3. QGenie claude-4-5-sonnet (if CLOUD_LLM_ENABLED — stub for testing)
 #   4. Mock transcript
 # ---------------------------------------------------------------------------
 @app.post("/api/agent3/transcribe")
@@ -105,7 +128,7 @@ def agent3_transcribe():
     """
     from backend.config import (
         HYDRA_BASE_URL, APIGEE_TOKEN, QAIC_API_KEY, MODEL_STT,
-        QGENIE_ENABLED, QGENIE_API_KEY, QGENIE_ENDPOINT, QGENIE_MODEL,
+        CLOUD_LLM_ENABLED, CLOUD_LLM_API_KEY, CLOUD_LLM_ENDPOINT, CLOUD_LLM_MODEL,
         LOCAL_WHISPER_ENABLED,
     )
     import tempfile, os as _os
@@ -115,6 +138,9 @@ def agent3_transcribe():
 
     audio_file  = request.files["file"]
     audio_bytes = audio_file.read()
+
+    # Language for STT (en/hi/te) — falls back to STT_LANGUAGE config default
+    lang = request.form.get("language") or STT_LANGUAGE or "en"
 
     if len(audio_bytes) < 500:
         return jsonify({"error": "audio too short"}), 400
@@ -137,9 +163,10 @@ def agent3_transcribe():
                 timeout=60,
                 http_client=httpx.Client(verify=False),
             )
+            log_egress(stage='transcribe', target='AIC100', n_chars=len(audio_bytes), redacted=False)
             with open(tmp_path, "rb") as f:
                 result = client.audio.transcriptions.create(
-                    model=MODEL_STT, file=f, language="en", response_format="json",
+                    model=MODEL_STT, file=f, language=lang, response_format="json",
                 )
             latency_ms = round((time.perf_counter() - t0) * 1000)
             text = (result.text or "").strip()
@@ -147,6 +174,11 @@ def agent3_transcribe():
                 "type": "stt_result", "query": text[:60],
                 "latency_ms": latency_ms, "source": "aic100", "ts": time.time(),
             })
+            sf_result = _safety_dispatch(text)
+            if sf_result is not None:
+                bus.publish('SAFETY_FLOOR_HIT', sf_result)
+                return jsonify({'safety_floor': True, 'action': sf_result['action'],
+                                'label': sf_result['label'], 'latency_ms': sf_result['latency_ms']})
             return jsonify({"text": text, "latency_ms": latency_ms, "source": "aic100"})
         except Exception as e:
             err_str = str(e)
@@ -161,12 +193,17 @@ def agent3_transcribe():
     if LOCAL_WHISPER_ENABLED:
         try:
             from backend.agents.local_whisper import transcribe_bytes
-            text, latency_ms = transcribe_bytes(audio_bytes)
+            text, latency_ms = transcribe_bytes(audio_bytes, language=lang)
             if text:
                 bus.publish("SESSION_EVENT", {
                     "type": "stt_result", "query": text[:60],
                     "latency_ms": latency_ms, "source": "local_whisper", "ts": time.time(),
                 })
+                sf_result = _safety_dispatch(text)
+                if sf_result is not None:
+                    bus.publish('SAFETY_FLOOR_HIT', sf_result)
+                    return jsonify({'safety_floor': True, 'action': sf_result['action'],
+                                    'label': sf_result['label'], 'latency_ms': sf_result['latency_ms']})
                 return jsonify({"text": text, "latency_ms": latency_ms, "source": "local_distil_whisper"})
         except Exception as e:
             print(f"[Agent3] Local Whisper error: {e}")
@@ -210,6 +247,10 @@ def agent5_sync():
     payload["game_speed"]        = state.get("game_speed", 0.0)
     payload["game_distance_km"]  = state.get("game_distance_km", 0.0)
     use_mock = request.args.get("mock", "false").lower() == "true"
+
+    payload_json = json.dumps({k: v for k, v in payload.items() if k != "latest_frame_b64"})
+    text_clean, was_redacted = _phi_redact(payload_json)
+    log_egress(stage='agent5_sync', target='AIC100', n_chars=len(text_clean), redacted=was_redacted)
 
     try:
         result, latency_ms = run_sync(payload, use_mock=use_mock)
@@ -270,12 +311,15 @@ def agent6_query():
     if not query:
         return jsonify({"error": "query is required"}), 400
 
+    text_clean, was_redacted = _phi_redact(query)
+    log_egress(stage='agent6_query', target='AIC100', n_chars=len(text_clean), redacted=was_redacted)
+
     try:
-        response, latency_ms = handle_complex_query(query, context, use_mock=use_mock)
+        response, latency_ms = handle_complex_query(text_clean, context, use_mock=use_mock)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-    bus.publish("SESSION_EVENT", {"type": "agent6_query", "query": query[:50],
+    bus.publish("SESSION_EVENT", {"type": "agent6_query", "query": text_clean[:50],
                                    "latency_ms": round(latency_ms, 1), "ts": time.time()})
     return jsonify({"response": response, "latency_ms": round(latency_ms, 1),
                     "agent": "Agent6", "model": "Qwen3-30B"})
@@ -373,6 +417,20 @@ def _build_agent4_system(state: dict, rag_context: str = "") -> str:
             f"Engine temp: {engine_temp:.0%}, Fuel: {fuel_level:.0%}."
         )
 
+    # Location-aware RAG: inject context specific to the current game location
+    location_block = ""
+    game_loc = (state or {}).get('game_location', '')
+    if game_loc:
+        try:
+            loc_chunks, loc_confidence, _ = get_rag().query(game_loc, top_k=1)
+            if loc_confidence > 0.4 and loc_chunks:
+                location_context = loc_chunks[0][:300]
+                location_block = (
+                    f"\nCURRENT LOCATION CONTEXT (for {game_loc}):\n{location_context}\n"
+                )
+        except Exception:
+            pass
+
     return (
         f"You are CabinAI, a natural, friendly in-vehicle AI co-pilot driving in Gachibowli, "
         f"Hyderabad (Telangana, India). "
@@ -381,6 +439,7 @@ def _build_agent4_system(state: dict, rag_context: str = "") -> str:
         f"fatigue forecast T+15min: {forecast:.0%}. "
         f"Recommended rest stop: {rest}."
         f"{sim_block}"
+        f"{location_block}"
         f"{rag_block}\n"
         f"CRITICAL RULES:\n"
         f"1. Answer the question DIRECTLY — never say 'Understood', 'Processing your request', "
@@ -415,11 +474,11 @@ def agent4_generate():
     system = _build_agent4_system(state, rag_context)
 
     def generate():
-        from backend.config import QGENIE_ENABLED, QGENIE_API_KEY, QGENIE_ENDPOINT, QGENIE_MODEL
+        from backend.config import CLOUD_LLM_ENABLED, CLOUD_LLM_API_KEY, CLOUD_LLM_ENDPOINT, CLOUD_LLM_MODEL
 
         # Primary: QGenie (claude-4-5-sonnet streaming) — preferred over Ollama
-        if QGENIE_ENABLED and QGENIE_API_KEY:
-            yield from _stream_qgenie(query, system, QGENIE_ENDPOINT, QGENIE_API_KEY, QGENIE_MODEL)
+        if CLOUD_LLM_ENABLED and CLOUD_LLM_API_KEY:
+            yield from _stream_cloud_llm(query, system, CLOUD_LLM_ENDPOINT, CLOUD_LLM_API_KEY, CLOUD_LLM_MODEL)
             return
 
         # Fallback 1: Ollama (local)
@@ -522,7 +581,7 @@ def _get_httpx_client():
     return httpx.Client(verify=False)
 
 
-def _stream_qgenie(query: str, system: str, endpoint: str, api_key: str, model: str):
+def _stream_cloud_llm(query: str, system: str, endpoint: str, api_key: str, model: str):
     FILLER = ['understood', 'processing your request', 'let me check',
               'one moment', 'i will', "i'll look", 'certainly', 'sure thing',
               'i understand', 'got it']
@@ -644,6 +703,13 @@ def _sync_ticker():
     while True:
         time.sleep(1)
         bus.publish("SYNC_TICK", {})
+        state = bus.get_state()
+        prediction = _npu_predictor.update(
+            temp_c=state.get('npu_temp_c', 45.0),
+            ber=state.get('npu_ber', 0.0),
+            latency_dev_ms=state.get('npu_latency_dev_ms', 0.0),
+        )
+        bus.publish("NPU_PREDICTION", prediction)
 
 threading.Thread(target=_sync_ticker, daemon=True).start()
 
@@ -660,8 +726,10 @@ threading.Thread(target=_sync_ticker, daemon=True).start()
 @app.post("/api/tts/speak")
 def tts_speak():
     from backend.config import HYDRA_BASE_URL, APIGEE_TOKEN, QAIC_API_KEY, LOCAL_TTS_ENABLED, LOCAL_TTS_VOICE
+    from backend.agents.local_tts import get_voice_for_language
     body = request.get_json(force=True)
     text = (body.get("text") or "").strip()[:500]
+    lang = (body.get("language") or STT_LANGUAGE or "en").lower()
     if not text:
         return jsonify({"error": "text required"}), 400
 
@@ -669,9 +737,11 @@ def tts_speak():
     if QAIC_API_KEY:
         try:
             import requests as _req
+            text_clean, was_redacted = _phi_redact(text)
+            log_egress(stage='tts', target='AIC100', n_chars=len(text_clean), redacted=was_redacted)
             resp = _req.post(
                 f"{HYDRA_BASE_URL}/audio/speech",
-                json={"model": "melotts-en", "input": text, "voice": "default", "response_format": "wav"},
+                json={"model": "melotts-en", "input": text_clean, "voice": "default", "response_format": "wav"},
                 headers={
                     "Authorization": f"Bearer {QAIC_API_KEY}",
                     "x-apikey": APIGEE_TOKEN,
@@ -690,9 +760,10 @@ def tts_speak():
     if LOCAL_TTS_ENABLED:
         try:
             from backend.agents.local_tts import synthesize
-            wav_bytes, latency_ms = synthesize(text, voice=LOCAL_TTS_VOICE)
+            tts_voice = get_voice_for_language(lang)
+            wav_bytes, latency_ms = synthesize(text, voice=tts_voice)
             if wav_bytes:
-                print(f"[TTS] Local Kokoro: {latency_ms}ms for {len(text)} chars")
+                print(f"[TTS] Local Kokoro ({lang}/{tts_voice}): {latency_ms}ms for {len(text)} chars")
                 return Response(wav_bytes, mimetype="audio/wav",
                                 headers={"Content-Disposition": "inline",
                                          "X-TTS-Source": "kokoro-local",
@@ -762,6 +833,25 @@ def _push_fleet_sse(msg: dict):
     for d in dead:
         if d in _fleet_sse_clients:
             _fleet_sse_clients.remove(d)
+
+
+# ---------------------------------------------------------------------------
+# Agent 4 - Split Inference (Track 15)
+# ---------------------------------------------------------------------------
+@app.post("/api/agent4/generate_split")
+def generate_split():
+    body = request.get_json(force=True)
+    query = body.get("query", "")
+    result = _split_orchestrator.run(query, context="")
+    return jsonify(result)
+
+
+# ---------------------------------------------------------------------------
+# FL Aggregator - status (Track 16)
+# ---------------------------------------------------------------------------
+@app.get("/api/fl/status")
+def fl_status():
+    return jsonify(_fl_aggregator.get_status())
 
 
 # ---------------------------------------------------------------------------

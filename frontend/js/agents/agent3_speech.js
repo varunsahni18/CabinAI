@@ -23,16 +23,10 @@ class Agent3Speech {
 
     init(onTranscript) {
         this._onTranscript = onTranscript;
-        navigator.mediaDevices.getUserMedia({ audio: true, video: false })
-            .then(stream => {
-                stream.getTracks().forEach(t => t.stop());
-                this._setStatus('READY');
-            })
-            .catch(err => {
-                console.warn('[Agent3] Mic permission denied:', err.message);
-                this._setStatus('NO MIC');
-                this._setTranscript('Microphone access denied — check browser permissions.', 'error');
-            });
+        // Don't probe getUserMedia at startup — it fails before a user gesture even with
+        // "Allowed" in browser settings. Instead just show READY and let the mic button
+        // trigger the actual permission request on first click.
+        this._setStatus('READY');
     }
 
     toggle() {
@@ -57,11 +51,69 @@ class Agent3Speech {
         }
     }
 
+    // ── Ambient noise measurement ────────────────────────────────────
+    async _measureNoise() {
+        // Sample 1s of ambient audio using Web Audio API AnalyserNode.
+        // Returns max RMS noise level 0..1 across ~20 FFT frames.
+        try {
+            const ctx      = new AudioContext();
+            const source   = ctx.createMediaStreamSource(this._stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+
+            const buf     = new Uint8Array(analyser.fftSize);
+            const samples = 20;
+            const delay   = 1000 / samples;   // ~50 ms per frame → ~1 s total
+            let maxRms    = 0;
+
+            for (let i = 0; i < samples; i++) {
+                await new Promise(r => setTimeout(r, delay));
+                analyser.getByteTimeDomainData(buf);
+                let sum = 0;
+                for (let j = 0; j < buf.length; j++) {
+                    const v = (buf[j] - 128) / 128;
+                    sum += v * v;
+                }
+                const rms = Math.sqrt(sum / buf.length);
+                if (rms > maxRms) maxRms = rms;
+            }
+
+            source.disconnect();
+            ctx.close();
+            return maxRms;
+        } catch (_e) {
+            return 0;
+        }
+    }
+
+    _applyNoiseBadge(rms) {
+        this._noiseRms      = rms;
+        this._minBlobSize   = rms > 0.08 ? 3000 : (rms > 0.02 ? 2000 : 1000);
+        const badge = document.getElementById('noise-badge');
+        if (!badge) return;
+        if (rms > 0.08) {
+            badge.className = 'noise-badge noise-loud';
+            badge.title     = `Loud environment (RMS ${rms.toFixed(3)}) — min blob raised to 3 KB`;
+        } else if (rms > 0.02) {
+            badge.className = 'noise-badge noise-moderate';
+            badge.title     = `Moderate noise (RMS ${rms.toFixed(3)}) — min blob 2 KB`;
+        } else {
+            badge.className = 'noise-badge noise-quiet';
+            badge.title     = `Quiet environment (RMS ${rms.toFixed(3)})`;
+        }
+    }
+
     // ── Click-to-toggle ──────────────────────────────────────────────
     async _start() {
         if (this.active) return;
         const stream = await this._getStream();
         if (!stream) return;
+
+        // 1-second ambient noise calibration before recording begins
+        this._setTranscript('Calibrating noise…', 'interim');
+        const noiseRms = await this._measureNoise();
+        this._applyNoiseBadge(noiseRms);
 
         const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
             ? 'audio/webm;codecs=opus' : 'audio/webm';
@@ -128,9 +180,10 @@ class Agent3Speech {
     }
 
     async _onRecordingStop() {
-        const blob = new Blob(this._chunks, { type: 'audio/webm' });
-        this._chunks = [];
-        if (blob.size < 1000) {
+        const blob    = new Blob(this._chunks, { type: 'audio/webm' });
+        this._chunks  = [];
+        const minSize = this._minBlobSize || 1000;
+        if (blob.size < minSize) {
             this._setTranscript('No audio captured — speak for longer', 'error');
             return;
         }
@@ -138,8 +191,11 @@ class Agent3Speech {
     }
 
     async _transcribeBlob(blob) {
+        const langEl = document.getElementById('lang-select');
+        const lang   = (langEl && langEl.value) ? langEl.value : 'en';
         const formData = new FormData();
         formData.append('file', blob, 'recording.webm');
+        formData.append('language', lang);
         try {
             const resp = await fetch(`${this.backendUrl}/api/agent3/transcribe`, {
                 method: 'POST', body: formData,

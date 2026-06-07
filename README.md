@@ -53,7 +53,7 @@ Gachibowli driving simulator with LLM rest-stop recommendations, and post-trip c
 │  Agent 1 (Perception)   MediaPipe FaceMesh 468-pt  EAR · PERCLOS · emotion         │
 │  Agent 2 (Gesture)      MediaPipe Hands 21-pt       7 gesture classes → actions    │
 │  Agent 3 (STT)          AIC100 Whisper-Large-V3 → Distil-Whisper ONNX → Web Speech │
-│  Agent 4 (Fast LLM)     Ollama qwen2:7b → QGenie claude-4-5-sonnet → smart mock    │
+│  Agent 4 (Fast LLM)     Ollama qwen2:7b → Cloud-LLM claude-4-5-sonnet → smart mock    │
 │  Agent 7 (Local RAG)    BGE-small-en ONNX embedder → ChromaDB → keyword fallback   │
 └────────────────────────────────────────────────────────────────────────────────────┘
                               ↕  ZeroClaw bus (SSE + shared state)
@@ -81,10 +81,10 @@ all non-safety traffic is suspended when drowsiness_score > 0.7.
 | 7-gesture classifier (Open Palm → Dismiss, etc.) | Geometry-based, <50 ms |
 | Voice recording → AIC100 Whisper STT | ~1.6 s via VPN |
 | Local STT fallback (Distil-Whisper ONNX) | ~6.5 s on CPU |
-| Agent 4 voice response (QGenie claude-4-5-sonnet) | Natural answers in ~3 s |
+| Agent 4 voice response (Cloud-LLM claude-4-5-sonnet) | Natural answers in ~3 s |
 | Agent 7 RAG (Gachibowli/Hyderabad corpus) | <50 ms local, cosine + keyword |
 | Agent 5 fatigue forecast (5-min sync) | Qwen3-VL-32B with VLM frame |
-| Agent 6 complex query + coaching | gpt-oss-20b / QGenie fallback |
+| Agent 6 complex query + coaching | gpt-oss-20b / Cloud-LLM fallback |
 | TTS (Kokoro-ONNX local) | ~1 s warm, real WAV |
 | Startup greeting | On first interaction |
 | Drive Simulator — Gachibowli ORR route | 17 real landmarks, first-person |
@@ -117,7 +117,7 @@ cp .env.example .env
 ```
 
 Fill in `.env`:
-- `QAIC_API_KEY` — from [aisuite.qualcomm.com](https://aisuite.qualcomm.com) → API Keys
+- `QAIC_API_KEY` — from [your-ai-inference-gateway.example.com](https://your-ai-inference-gateway.example.com) → API Keys
 - `QGENIE_ENABLED=true` + `QGENIE_API_KEY` — already set in `.env` (Agent 4 fallback)
 
 ### 2. Install Python dependencies (in .venv312)
@@ -188,7 +188,7 @@ npx serve frontend -p 3000
 
 - Click a warning-light button for instant offline answer (Agent 7, <50 ms)
 - Answers include Hyderabad/Gachibowli place names (DLF Cyber City, Biodiversity Junction, etc.)
-- Questions below 0.55 confidence escalate to Agent 6 (AIC100/QGenie)
+- Questions below 0.55 confidence escalate to Agent 6 (AIC100/Cloud-LLM)
 
 ### Tab 3 — System Health
 
@@ -214,11 +214,11 @@ npx serve frontend -p 3000
 ## Fallback Chains
 
 ```
-STT:  AIC100 Whisper-Large-V3 → Distil-Whisper ONNX (local) → QGenie stub → Web Speech API
+STT:  AIC100 Whisper-Large-V3 → Distil-Whisper ONNX (local) → Cloud-LLM stub → Web Speech API
 TTS:  AIC100 MeloTTS-EN → Kokoro-ONNX (local) → pyttsx3 Windows SAPI
-A4:   Ollama qwen2:7b → QGenie claude-4-5-sonnet → smart mock (time/date/nav answers)
-A5:   AIC100 Qwen3-VL-32B (+ VLM frame) → QGenie claude-4-5-sonnet → mock
-A6:   AIC100 gpt-oss-20b → QGenie claude-4-5-sonnet → mock
+A4:   Ollama qwen2:7b → Cloud-LLM claude-4-5-sonnet → smart mock (time/date/nav answers)
+A5:   AIC100 Qwen3-VL-32B (+ VLM frame) → Cloud-LLM claude-4-5-sonnet → mock
+A6:   AIC100 gpt-oss-20b → Cloud-LLM claude-4-5-sonnet → mock
 A7:   BGE-small ONNX cosine search → in-memory numpy → keyword TF-IDF
 ```
 
@@ -245,16 +245,16 @@ node tests\frontend_test.js
 
 | Variable | Default | Description |
 |---|---|---|
-| `QAIC_API_KEY` | — | Personal AIC100 key (aisuite.qualcomm.com) |
+| `QAIC_API_KEY` | — | Personal AIC100 key (your-ai-inference-gateway.example.com) |
 | `APIGEE_TOKEN` | shared | Qualcomm SparQ tenant token |
-| `HYDRA_BASE_URL` | `https://dev.apigwx-op.qualcomm.com/aips/sparq/api/v1` | AIC100 gateway |
+| `HYDRA_BASE_URL` | `https://your-inference-gateway.example.com/aips/sparq/api/v1` | AIC100 gateway |
 | `MODEL_AGENT5` | `qwen3_vl_32b_instruct` | Agent 5 VLM |
 | `MODEL_AGENT6` | `gpt-oss-20b` | Agent 6 reasoning model |
 | `MODEL_STT` | `openai/whisper-large-v3-turbo` | STT on AIC100 |
 | `AGENT4_BACKEND` | `ollama` | `ollama` / `mock` / `genie` |
 | `OLLAMA_MODEL` | `qwen2:7b` | Local LLM for Agent 4 |
-| `QGENIE_ENABLED` | `true` | QGenie fallback for Agents 4/5/6 |
-| `QGENIE_API_KEY` | set | QGenie key (anthropic::claude-4-5-sonnet) |
+| `QGENIE_ENABLED` | `true` | Cloud-LLM fallback for Agents 4/5/6 |
+| `QGENIE_API_KEY` | set | Cloud-LLM key (anthropic::claude-4-5-sonnet) |
 | `KOKORO_ONNX_PATH` | `models/kokoro-v1.0.onnx` | Local TTS model |
 | `WHISPER_MODEL_DIR` | `models/distil_whisper_x_elite` | Local STT ONNX + processor |
 | `FLASK_PORT` | `5000` | Backend port |
@@ -270,7 +270,7 @@ cabinai/
 │   ├── config.py                    # All env-var config
 │   ├── agents/
 │   │   ├── agent5_proactive.py      # Fatigue forecast (AIC100 Qwen3-VL-32B, VLM frames)
-│   │   ├── agent6_complex.py        # Complex query + coaching (AIC100 / QGenie)
+│   │   ├── agent6_complex.py        # Complex query + coaching (AIC100 / Cloud-LLM)
 │   │   ├── agent7_rag.py            # RAG — BGE-small ONNX + Hyderabad corpus
 │   │   ├── local_whisper.py         # Distil-Whisper ONNX STT (no torch)
 │   │   ├── local_tts.py             # Kokoro-ONNX TTS (no torch)
@@ -305,7 +305,7 @@ cabinai/
 │   ├── bge_small_en/                # Embedding ONNX + tokenizer config
 │   └── melotts_en-*/                # QNN .bin files for MeloTTS (needs Qualcomm SDK)
 ├── tests/
-│   ├── test_agent5_agent6_integration.py  # Live AIC100/QGenie integration
+│   ├── test_agent5_agent6_integration.py  # Live AIC100/Cloud-LLM integration
 │   ├── test_agent7_rag.py                 # RAG correctness
 │   ├── test_drowsiness_and_routing.py     # Safety pre-emption + routing
 │   ├── test_session_buffer.py             # Frame compression / 32 KB limit

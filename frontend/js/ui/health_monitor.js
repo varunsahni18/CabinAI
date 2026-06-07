@@ -106,6 +106,56 @@ function initHealthMonitor(bus) {
         renderAgentCards();
     });
 
+    // NPU predictive model output — streamed from backend every 1s via SSE
+    bus.subscribe('NPU_PREDICTION', (pred) => {
+        _renderNpuPrediction(pred);
+    });
+
+    function _renderNpuPrediction(pred) {
+        if (!pred) return;
+
+        const score = typeof pred.health_score === 'number' ? pred.health_score : null;
+        if (score !== null) {
+            const pct = Math.round(score * 100);
+            if (EL('npu-health-score')) EL('npu-health-score').textContent = pct + '%';
+            const bar = EL('npu-health-bar');
+            if (bar) {
+                bar.style.width = pct + '%';
+                bar.style.background = score > 0.6 ? '#44ff88' : score > 0.3 ? '#ffaa00' : '#ff4444';
+            }
+        }
+
+        const trend = pred.trend_direction || 'stable';
+        const trendArrow = trend === 'improving' ? '▲ improving' :
+                           trend === 'worsening' ? '▼ worsening' : '▶ stable';
+        const trendColor = trend === 'improving' ? '#44ff88' :
+                           trend === 'worsening' ? '#ff4444' : '#aaa';
+        const trendEl = EL('npu-trend');
+        if (trendEl) {
+            trendEl.textContent = trendArrow;
+            trendEl.style.color = trendColor;
+        }
+
+        const degEl = EL('npu-degradation');
+        if (degEl) {
+            const hours = pred.predicted_degradation_hours;
+            degEl.textContent = (hours !== null && hours !== undefined)
+                ? 'Predicted degradation: ' + hours.toFixed(1) + ' h'
+                : 'Stable';
+        }
+
+        const swapEl = EL('model-swap-rec');
+        if (swapEl) {
+            const swap = pred.recommended_model_swap;
+            if (swap) {
+                swapEl.textContent = 'Swap: ' + swap;
+                swapEl.style.display = 'block';
+            } else {
+                swapEl.style.display = 'none';
+            }
+        }
+    }
+
     // MCP communication log
     bus.subscribe('SESSION_EVENT', (data) => {
         const el = EL('mcp-log');
@@ -116,6 +166,23 @@ function initHealthMonitor(bus) {
         entry.textContent = `[${time}] ${data.type} ${data.latency_ms ? `→ ${data.latency_ms}ms` : ''} ${data.query || ''}`;
         el.prepend(entry);
         if (el.children.length > 50) el.lastChild.remove();
+    });
+
+    // FL Threshold Update widget (Track 16)
+    bus.subscribe('FL_THRESHOLD_UPDATE', (data) => {
+        const w = document.getElementById('fl-widget');
+        if (!w) return;
+        const ts = data.triggered_at ? new Date(data.triggered_at * 1000).toLocaleTimeString() : new Date().toLocaleTimeString();
+        w.innerHTML = `
+            <div class="fl-widget-inner">
+                <div class="fl-title">Fleet Learning Update</div>
+                <div class="fl-row"><span class="fl-lbl">Last update</span><span class="fl-val">${ts}</span></div>
+                <div class="fl-row"><span class="fl-lbl">Reason</span><span class="fl-val fl-reason">${data.reason || '—'}</span></div>
+                <div class="fl-row"><span class="fl-lbl">New threshold</span><span class="fl-val fl-threshold">${data.new_threshold !== undefined ? data.new_threshold.toFixed(2) : '—'}</span></div>
+                <div class="fl-row"><span class="fl-lbl">Vehicles contributed</span><span class="fl-val">${data.vehicle_count || '—'}</span></div>
+            </div>
+        `;
+        w.style.borderColor = '#44ff88';
     });
 
     // Initial render

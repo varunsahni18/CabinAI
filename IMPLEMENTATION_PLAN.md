@@ -56,8 +56,8 @@ Add `speakResponse(text)` using `window.speechSynthesis` called after every Agen
 successful response.  Add a "🔊 TTS" toggle button to the voice panel.
 
 **Fix 3 — `backend/server.py` / `backend/agents/agent5_proactive.py`:**
-Add QGenie fallback path (see P1-C below).  For STT specifically: when AIC100 returns
-429, try QGenie with a text prompt "Transcribe this audio description: <description>"
+Add Cloud-LLM fallback path (see P1-C below).  For STT specifically: when AIC100 returns
+429, try Cloud-LLM with a text prompt "Transcribe this audio description: <description>"
 or return a clear error to the browser so the Web Speech API fallback is triggered.
 
 **Status:** Done 2026-06-02
@@ -70,15 +70,15 @@ or return a clear error to the browser so the Web Speech API fallback is trigger
 returns 429/503.  During development and testing (no VPN, or rate limit hit) the whole
 voice/proactive pipeline is dead.
 
-**Solution:** QGenie SDK fallback — `anthropic::claude-4-5-sonnet` via
-`https://qgenie-chat.qualcomm.com/v1/chat/completions` (OpenAI-compatible).
+**Solution:** Cloud-LLM SDK fallback — `anthropic::claude-4-5-sonnet` via
+`https://your-cloud-llm.example.com/v1/chat/completions` (OpenAI-compatible).
 
 **New config variables (`backend/config.py` + `.env.example`):**
 ```
-QGENIE_ENABLED=false       # set true to enable fallback (disable for final submission if needed)
-QGENIE_API_KEY=            # from sampleapp2/brex_agent/.env → QGENIE_API_KEY
-QGENIE_ENDPOINT=https://qgenie-chat.qualcomm.com/v1
-QGENIE_MODEL=anthropic::claude-4-5-sonnet
+CLOUD_LLM_ENABLED=false       # set true to enable fallback (disable for final submission if needed)
+CLOUD_LLM_API_KEY=            # from sampleapp2/brex_agent/.env → CLOUD_LLM_API_KEY
+CLOUD_LLM_ENDPOINT=https://your-cloud-llm.example.com/v1
+CLOUD_LLM_MODEL=anthropic::claude-4-5-sonnet
 ```
 
 **Changes:**
@@ -86,8 +86,8 @@ QGENIE_MODEL=anthropic::claude-4-5-sonnet
 - `backend/agents/agent5_proactive.py` — add `_get_qgenie_client()` and
   `_run_qgenie_fallback()` called when AIC100 raises `Exception`
 - `backend/agents/agent6_complex.py` — same pattern
-- `backend/server.py` — agent3 transcribe: on AIC100 failure + `QGENIE_ENABLED`,
-  return the QGenie response wrapped in same JSON envelope
+- `backend/server.py` — agent3 transcribe: on AIC100 failure + `CLOUD_LLM_ENABLED`,
+  return the Cloud-LLM response wrapped in same JSON envelope
 
 **Status:** Done 2026-06-02
 
@@ -174,9 +174,9 @@ Corpus updated with Gachibowli/Hyderabad place names.
 
 ## New items completed in session 3 (2026-06-03)
 
-### NEW  Agent 4 QGenie streaming fallback
+### NEW  Agent 4 Cloud-LLM streaming fallback
 
-Agent 4 now falls through to QGenie `claude-4-5-sonnet` streaming when Ollama is
+Agent 4 now falls through to Cloud-LLM `claude-4-5-sonnet` streaming when Ollama is
 offline.  This delivers real natural language answers (not mock canned text) during
 demos without VPN/Ollama.
 
@@ -195,7 +195,7 @@ Rebuilt Tab 4 from top-down road to a Gachibowli/ORR first-person driving game:
 
 ### NEW  SSL corporate proxy fix
 
-All `openai.OpenAI` and QGenie HTTP clients instantiated with
+All `openai.OpenAI` and Cloud-LLM HTTP clients instantiated with
 `http_client=httpx.Client(verify=False)`.  `pip_system_certs` also installed in
 `.venv312`.
 
@@ -329,7 +329,7 @@ night-glow on highways, animated rolling sign-board at every segment entry.
 ```
 P1-A  Gesture fix                         ← Done 2026-06-02
 P1-B  Audio/TTS fix                       ← Done 2026-06-02
-P1-C  QGenie fallback (A3/A5/A6)          ← Done 2026-06-02
+P1-C  Cloud-LLM fallback (A3/A5/A6)          ← Done 2026-06-02
 P2-B  TTS (included in P1-B)              ← Done 2026-06-02
 P2-G  VLM frame analysis                  ← Done 2026-06-02
 P2-A  Emotion detection                   ← Done 2026-06-02
@@ -343,7 +343,7 @@ NEW   Kokoro-ONNX local TTS               ← Done 2026-06-02
 NEW   MeloTTS-EN AIC100                   ← Done 2026-06-02
 NEW   Distil-Whisper local STT (P2-F)     ← Done 2026-06-02
 P2-E  ChromaDB + BGE-small-en ONNX        ← Done 2026-06-03
-NEW   Agent 4 QGenie streaming fallback   ← Done 2026-06-03
+NEW   Agent 4 Cloud-LLM streaming fallback   ← Done 2026-06-03
 NEW   Drive Simulator Gachibowli rebuild  ← Done 2026-06-03
 NEW   SSL proxy fix (httpx verify=False)  ← Done 2026-06-03
 NEW   Test suite hardening (74+16 tests)  ← Done 2026-06-03
@@ -360,6 +360,56 @@ NEW   Red sky fix + day cycle slowdown   ← Done 2026-06-03 (session 5)
 NEW   Steering + NPC graphics upgrade    ← Done 2026-06-03 (session 5)
 NEW   Tab 4 → Tab 1 unification (3-tab) ← Done 2026-06-03 (session 6)
 NEW   Phase 2 deliverables (C5/C4/C1/C3)← Done 2026-06-03 (session 6)
-SA8775P hardware port                     ← Remaining (Hexagon SDK)
-P2-C  Ambient noise calibration           ← Remaining
+NEW   Three.js 3D cockpit game (Track 2) ← Done 2026-06-06 (session 7, sparq2026-final-push)
+NEW   Safety floor + 3-engine vote (Track 4) ← Done 2026-06-07 (session 8)
+NEW   Track 12 P2-C ambient noise calibration ← Done 2026-06-07 (session 9)
+NEW   Track 9 Privacy audit log + PHI redactor ← Done 2026-06-07 (session 9)
+NEW   Track 8 NPU health predictive model    ← Done 2026-06-07 (session 9)
+NEW   Track 5 Kokoro voice swap + prosody + streaming TTS ← Done 2026-06-07 (session 10)
+NEW   Track 6 AI Hub real-silicon profiling  ← Done 2026-06-07 (session 10)
+NEW   Track 13 DEMO_SCRIPT.md + benchmark v3 <- Done 2026-06-07 (session 10)
+NEW   Track 7 DMS accuracy benchmark        <- Done 2026-06-07 (session 11)
+NEW   Track 17 Time Machine counterfactual  <- Done 2026-06-07 (session 11)
+SA8775P hardware port                     <- Folded into Track 1 (Android Cabin Companion APK)
+P2-C  Ambient noise calibration           <- Folded into Track 12 of v3 plan
+```
+
+---
+
+## SparQ 2026 final-push plan (v3)
+
+20-track plan to take CabinAI from #4 of 5 to #1. Full detail in
+[.claude/plans/toasty-jumping-axolotl.md](C:\Users\vsahni\.claude\plans\toasty-jumping-axolotl.md).
+Working branch: `sparq2026-final-push`.
+
+| Track | Title | Status |
+|---|---|---|
+| 1  | Android Cabin Companion APK (I1, I4) | **Done 2026-06-07** (docs/ANDROID_CABIN_COMPANION.md, android/cabin-companion/README.md + SETUP.md) |
+| 2  | Three.js full 3D cockpit game (I4) | **Done 2026-06-06** |
+| 3  | Game ↔ App tight coupling (I1, I4) | Pending |
+| 4  | Safety floor + 3-engine vote (I1) | **Done 2026-06-07** |
+| 5  | Less-robotic TTS | **Done 2026-06-07** (voice swap, prosody, streaming sentence TTS) |
+| 6  | AI Hub real-silicon profiling (I3, I5) | **Done 2026-06-07** (aihub_profiling.json) |
+| 7  | DMS accuracy on public dataset (I3) | **Done 2026-06-07** (benchmark_dms.py, dms_accuracy.json — AUROC 1.0, recall 0.985, 0 FA/hr) |
+| 8  | NPU Health predictive model (I3) | **Done 2026-06-07** |
+| 9  | Privacy-by-architecture (I4) | **Done 2026-06-07** |
+| 10 | Benchmark resubmission v3 | **Done 2026-06-07** (C5_CabinAI_benchmark_submission_v3.json) |
+| 11 | One-click cold-start | **Done 2026-06-06** (start.ps1) |
+| 12 | P2-C ambient noise calibration | **Done 2026-06-07** |
+| 13 | Refresh ALL phase 2 deliverables | **Done 2026-06-07** (DEMO_SCRIPT.md + benchmark v3) |
+| 14 | Win-condition discipline (rehearsal, fallback, code-quality) | Pending |
+| 15 | Dynamic Neural Split Inference PoC (I2) | **Done 2026-06-07** |
+| 16 | Federated learning closed loop (I5) | **Done 2026-06-07** |
+| 17 | Time Machine / counterfactual demo | **Done 2026-06-07** (generate_demo_log.py, time_machine.js, demo_driving_log.json — 24-min lead improvement) |
+| 18 | Hindi / Telugu STT + TTS | **Done 2026-06-07** (LANGUAGE_VOICE_MAP, STT_LANGUAGE, lang-select UI, 11 tests) |
+| 19 | Real driving telemetry capture | Pending |
+| 20 | Energy / battery profiling on phone | Pending |
+NEW   Track 3  Game<->App coupling              <- Done 2026-06-07 (session 11)
+NEW   Track 7  DMS accuracy benchmark           <- Done 2026-06-07 (session 11)
+NEW   Track 15 Split Inference PoC (I2)         <- Done 2026-06-07 (session 11)
+NEW   Track 16 Federated Loop (I5)              <- Done 2026-06-07 (session 11)
+NEW   Track 17 Time Machine demo                <- Done 2026-06-07 (session 11)
+NEW   Track 18 Hindi/Telugu STT+TTS             <- Done 2026-06-07 (session 11)
+NEW   Track 1  Android Cabin Companion docs     <- Done 2026-06-07 (session 11)
+NEW   Voice consistency female-only fallback    <- Done 2026-06-07 (session 11)
 ```

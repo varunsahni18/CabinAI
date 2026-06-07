@@ -3,13 +3,13 @@ Agent 6 — Complex Query Handler + Post-Trip Coach.
 Model: configurable via MODEL_AGENT6 (default Qwen3-8B) on QAIC Inference Gateway.
 Uses OpenAI Python SDK pointed at the QAIC gateway (fully OpenAI-compatible).
 Handles 20% of voice queries exceeding Agent 4 capability; generates post-trip coaching.
-Falls back to QGenie (anthropic::claude-4-5-sonnet) when QGENIE_ENABLED=true and AIC100 fails.
+Falls back to QGenie (anthropic::claude-4-5-sonnet) when CLOUD_LLM_ENABLED=true and AIC100 fails.
 """
 import json, time
 from backend.config import (
     HYDRA_BASE_URL, APIGEE_TOKEN, QAIC_API_KEY,
     MODEL_AGENT6, AIC100_TIMEOUT_S,
-    QGENIE_ENABLED, QGENIE_API_KEY, QGENIE_ENDPOINT, QGENIE_MODEL,
+    CLOUD_LLM_ENABLED, CLOUD_LLM_API_KEY, CLOUD_LLM_ENDPOINT, CLOUD_LLM_MODEL,
 )
 
 SYSTEM_PROMPT = (
@@ -84,12 +84,12 @@ def _get_client():
     )
 
 
-def _get_qgenie_client():
+def _get_cloud_llm_client():
     import httpx
     from openai import OpenAI
     return OpenAI(
-        base_url=QGENIE_ENDPOINT,
-        api_key=QGENIE_API_KEY,
+        base_url=CLOUD_LLM_ENDPOINT,
+        api_key=CLOUD_LLM_API_KEY,
         timeout=AIC100_TIMEOUT_S,
         http_client=httpx.Client(verify=False),
     )
@@ -106,8 +106,8 @@ def _chat(client, model: str, messages: list, max_tokens: int, temperature: floa
 def handle_complex_query(query: str, context: dict, use_mock: bool = False) -> tuple[str, float]:
     """Returns (response_text, latency_ms)."""
     if use_mock or not QAIC_API_KEY:
-        if QGENIE_ENABLED and QGENIE_API_KEY:
-            return _do_query(_get_qgenie_client(), QGENIE_MODEL, query, context)
+        if CLOUD_LLM_ENABLED and CLOUD_LLM_API_KEY:
+            return _do_query(_get_cloud_llm_client(), CLOUD_LLM_MODEL, query, context)
         time.sleep(1.2)
         return MOCK_QUERY_RESPONSE, 1200.0
 
@@ -116,9 +116,9 @@ def handle_complex_query(query: str, context: dict, use_mock: bool = False) -> t
         result = _do_query(_get_client(), MODEL_AGENT6, query, context)
         return result
     except Exception as aic100_err:
-        if QGENIE_ENABLED and QGENIE_API_KEY:
+        if CLOUD_LLM_ENABLED and CLOUD_LLM_API_KEY:
             print(f"[Agent6] AIC100 error ({aic100_err}), falling back to QGenie")
-            return _do_query(_get_qgenie_client(), QGENIE_MODEL, query, context)
+            return _do_query(_get_cloud_llm_client(), CLOUD_LLM_MODEL, query, context)
         return MOCK_QUERY_RESPONSE, round((time.perf_counter() - t0) * 1000)
 
 
@@ -135,8 +135,8 @@ def _do_query(client, model: str, query: str, context: dict) -> tuple[str, float
 def generate_coaching_report(session_log: dict, use_mock: bool = False) -> tuple[dict, float]:
     """Returns (coaching_dict, latency_ms)."""
     if use_mock or not QAIC_API_KEY:
-        if QGENIE_ENABLED and QGENIE_API_KEY:
-            return _do_coaching(_get_qgenie_client(), QGENIE_MODEL, session_log)
+        if CLOUD_LLM_ENABLED and CLOUD_LLM_API_KEY:
+            return _do_coaching(_get_cloud_llm_client(), CLOUD_LLM_MODEL, session_log)
         time.sleep(2.0)
         return MOCK_COACHING, 2000.0
 
@@ -144,9 +144,9 @@ def generate_coaching_report(session_log: dict, use_mock: bool = False) -> tuple
     try:
         return _do_coaching(_get_client(), MODEL_AGENT6, session_log)
     except Exception as aic100_err:
-        if QGENIE_ENABLED and QGENIE_API_KEY:
+        if CLOUD_LLM_ENABLED and CLOUD_LLM_API_KEY:
             print(f"[Agent6] AIC100 coaching error ({aic100_err}), falling back to QGenie")
-            return _do_coaching(_get_qgenie_client(), QGENIE_MODEL, session_log)
+            return _do_coaching(_get_cloud_llm_client(), CLOUD_LLM_MODEL, session_log)
         return MOCK_COACHING, round((time.perf_counter() - t0) * 1000)
 
 

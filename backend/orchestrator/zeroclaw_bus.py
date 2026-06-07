@@ -32,6 +32,7 @@ class BusState:
     npu_temp_c:         float = 45.0
     npu_ber:            float = 0.0
     npu_latency_dev_ms: float = 0.0
+    npu_prediction:     dict  = field(default_factory=dict)
     # Network
     network_state:      str   = "online"
     battery_level:      float = 1.0
@@ -53,6 +54,9 @@ class BusState:
     game_battery:      float = 1.0
     game_distance_km:  float = 0.0
     game_paused:       bool  = True
+    # FL aggregator state (Track 16)
+    fl_threshold:      float = 0.70
+    fl_last_update:    dict  = field(default_factory=dict)
 
 
 class ZeroClawBus:
@@ -65,7 +69,12 @@ class ZeroClawBus:
 
     # ------------------------------------------------------------------
     def publish(self, event: str, data: Any):
-        if self._safety_active and event not in ("SAFETY_ALERT", "PERCEPTION_UPDATE"):
+        _safety_passthrough = (
+            "SAFETY_ALERT", "PERCEPTION_UPDATE",
+            "GAME_JUMP_REQUEST", "GAME_SPEED_REQUEST",
+            "GAME_WEATHER_REQUEST", "GAME_TOGGLE_REQUEST",
+        )
+        if self._safety_active and event not in _safety_passthrough:
             return
         with self._lock:
             self._apply(event, data)
@@ -142,10 +151,18 @@ class ZeroClawBus:
                 s.npu_ber          = data.get("ber", s.npu_ber)
                 s.npu_latency_dev_ms = data.get("latency_dev_ms", s.npu_latency_dev_ms)
 
+        elif event == "NPU_PREDICTION":
+            if isinstance(data, dict):
+                s.npu_prediction = data
+
         elif event == "SESSION_EVENT":
             s.session_events.append(data)
             if len(s.session_events) > 50:
                 s.session_events = s.session_events[-50:]
+
+        elif event == "FL_THRESHOLD_UPDATE" and isinstance(data, dict):
+            s.fl_threshold = data.get("new_threshold", s.fl_threshold)
+            s.fl_last_update = data
 
         elif event == "GAME_STATE" and isinstance(data, dict):
             s.game_speed         = data.get("game_speed", s.game_speed)

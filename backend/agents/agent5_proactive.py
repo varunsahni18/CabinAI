@@ -3,7 +3,7 @@ Agent 5 — Proactive Intelligence.
 Model: configurable via MODEL_AGENT5 (default Qwen3-VL-32B) on QAIC Inference Gateway.
 Uses OpenAI Python SDK pointed at the QAIC gateway (fully OpenAI-compatible).
 Fires every 5 min; receives <32 KB session buffer; returns fatigue forecast + enriched context.
-Falls back to QGenie (anthropic::claude-4-5-sonnet) when QGENIE_ENABLED=true and AIC100 fails.
+Falls back to QGenie (anthropic::claude-4-5-sonnet) when CLOUD_LLM_ENABLED=true and AIC100 fails.
 Supports VLM image frame (latest_frame_b64) for true visual analysis.
 Recommended rest stop is **picked dynamically from the simulator's current location** so it
 always matches the Hyderabad route (no more "Innsbruck Nord").
@@ -12,7 +12,7 @@ import json, time
 from backend.config import (
     HYDRA_BASE_URL, APIGEE_TOKEN, QAIC_API_KEY,
     MODEL_AGENT5, AIC100_TIMEOUT_S, MAX_PAYLOAD_BYTES,
-    QGENIE_ENABLED, QGENIE_API_KEY, QGENIE_ENDPOINT, QGENIE_MODEL,
+    CLOUD_LLM_ENABLED, CLOUD_LLM_API_KEY, CLOUD_LLM_ENDPOINT, CLOUD_LLM_MODEL,
 )
 
 # Hyderabad rest-stop catalogue keyed by upstream segment names (matches frontend HYDERABAD_ROUTE).
@@ -142,12 +142,12 @@ def _get_client():
     )
 
 
-def _get_qgenie_client():
+def _get_cloud_llm_client():
     import httpx
     from openai import OpenAI
     return OpenAI(
-        base_url=QGENIE_ENDPOINT,
-        api_key=QGENIE_API_KEY,
+        base_url=CLOUD_LLM_ENDPOINT,
+        api_key=CLOUD_LLM_API_KEY,
         timeout=AIC100_TIMEOUT_S,
         http_client=httpx.Client(verify=False),
     )
@@ -209,8 +209,8 @@ def run_sync(payload: dict, use_mock: bool = False) -> tuple[dict, float]:
         if use_mock:
             time.sleep(0.2)
             return MOCK_RESPONSE, 200.0
-        if QGENIE_ENABLED and QGENIE_API_KEY:
-            return _run_with_client(_get_qgenie_client(), QGENIE_MODEL, payload, frame_b64)
+        if CLOUD_LLM_ENABLED and CLOUD_LLM_API_KEY:
+            return _run_with_client(_get_cloud_llm_client(), CLOUD_LLM_MODEL, payload, frame_b64)
         time.sleep(0.5)
         return MOCK_RESPONSE, 500.0
 
@@ -225,9 +225,9 @@ def run_sync(payload: dict, use_mock: bool = False) -> tuple[dict, float]:
         client  = _get_client()
         content = _call_llm(client, MODEL_AGENT5, messages, max_tokens=600, temperature=0.1)
     except Exception as aic100_err:
-        if QGENIE_ENABLED and QGENIE_API_KEY:
+        if CLOUD_LLM_ENABLED and CLOUD_LLM_API_KEY:
             print(f"[Agent5] AIC100 error ({aic100_err}), falling back to QGenie")
-            return _run_with_client(_get_qgenie_client(), QGENIE_MODEL, payload, frame_b64)
+            return _run_with_client(_get_cloud_llm_client(), CLOUD_LLM_MODEL, payload, frame_b64)
         time.sleep(0.2)
         return MOCK_RESPONSE, round((time.perf_counter() - t0) * 1000)
 

@@ -38,9 +38,12 @@ class ZeroClawBus extends EventTarget {
     }
 
     publish(event, data) {
-        if (this._safetyActive &&
-            event !== 'SAFETY_ALERT' &&
-            event !== 'PERCEPTION_UPDATE') return;
+        const _safetyPassthrough = new Set([
+            'SAFETY_ALERT', 'PERCEPTION_UPDATE',
+            'GAME_JUMP_REQUEST', 'GAME_SPEED_REQUEST',
+            'GAME_WEATHER_REQUEST', 'GAME_TOGGLE_REQUEST',
+        ]);
+        if (this._safetyActive && !_safetyPassthrough.has(event)) return;
 
         this._apply(event, data);
         this.dispatchEvent(new CustomEvent(event, { detail: data }));

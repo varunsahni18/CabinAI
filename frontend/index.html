@@ -11,6 +11,9 @@
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"  crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"          crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"                  crossorigin="anonymous"></script>
+  <!-- Three.js (UMD r158) — vendored locally, no CDN. Plain script tag sets window.THREE
+       synchronously before any game/app script runs. Works fully offline / behind corporate proxy. -->
+  <script src="js/vendor/three.min.js"></script>
 </head>
 <body>
 
@@ -71,12 +74,14 @@
         <div class="cockpit-label">🎮 HYDERABAD DRIVE SIM · Gachibowli ↔ ORR ↔ Airport</div>
         <div class="cockpit-game-wrap">
           <canvas id="game-canvas"></canvas>
+          <canvas id="game-overlay"></canvas>
         </div>
         <div class="cockpit-controls">
           <button id="game-start-btn" class="btn cockpit-btn-go">▶ START</button>
           <button id="game-stop-btn"  class="btn btn-secondary cockpit-btn-stop">⏸ STOP</button>
           <span class="cockpit-hint">↑ accel · ↓ brake · ← → steer</span>
           <button id="game-weather-btn" class="btn btn-secondary cockpit-btn-tiny">🌦</button>
+          <button id="game-cam-btn" class="btn btn-secondary cockpit-btn-tiny" title="Cycle camera: Cockpit → Hood → Chase">🎥</button>
           <select id="game-location-select" class="cockpit-select" title="Jump to location">
             <option value="">📍 Jump to…</option>
             <option value="0">Gachibowli Stadium</option>
@@ -164,7 +169,12 @@
         <div class="voice-panel cockpit-voice-panel">
           <div style="display:flex;flex-direction:column;align-items:center;gap:4px;flex-shrink:0">
             <button class="mic-btn" id="mic-btn" title="Click to start recording">MIC</button>
-            <span class="mic-status ready" id="mic-status">READY</span>
+            <span class="mic-status ready" id="mic-status">READY</span><span id="noise-badge" class="noise-badge" title="Ambient noise level"></span>
+            <select id="lang-select" title="STT language" style="font-size:10px;padding:2px 4px;background:var(--panel-bg);color:var(--fg);border:1px solid var(--border);border-radius:3px;">
+              <option value="en">EN</option>
+              <option value="hi">&#x0939;&#x093F;&#x0902;</option>
+              <option value="te">&#x0C24;&#x0C46;</option>
+            </select>
             <div style="display:flex;gap:4px">
               <button id="tts-btn" title="Voice response on" style="background:none;border:1px solid var(--border);border-radius:4px;color:var(--green);cursor:pointer;font-size:14px;padding:2px 5px">🔊</button>
               <button id="always-on-btn" title="Always-on mic mode" style="background:none;border:1px solid var(--border);border-radius:4px;color:var(--muted);cursor:pointer;font-size:9px;padding:2px 4px">⚫ AO</button>
@@ -272,6 +282,13 @@
       <div class="npu-stat"><span class="npu-stat-label">Die Temp</span><span class="npu-stat-value" id="npu-temp">45.0°C</span></div>
       <div class="npu-stat"><span class="npu-stat-label">Memory BER</span><span class="npu-stat-value" id="npu-ber">0.000%</span></div>
       <div class="npu-stat"><span class="npu-stat-label">Latency Drift</span><span class="npu-stat-value" id="npu-latdev">+0.0ms</span></div>
+      <div class="npu-stat">
+        <span class="npu-stat-label">Health Score</span>
+        <span class="npu-stat-value" id="npu-health-score">—</span>
+        <div class="npu-health-bar-bg"><div class="npu-health-bar-fill" id="npu-health-bar" style="width:100%"></div></div>
+      </div>
+      <div class="npu-stat"><span class="npu-stat-label">Trend</span><span class="npu-stat-value" id="npu-trend">▶ stable</span></div>
+      <div class="npu-stat"><span class="npu-stat-label">Degradation</span><span class="npu-stat-value" id="npu-degradation">Stable</span></div>
       <div id="model-swap-rec" style="display:none;color:var(--amber);font-size:11px;margin-top:6px"></div>
 
       <div class="panel-title" style="margin-top:12px">3-Slot Model Standby</div>
@@ -293,8 +310,16 @@
       <div id="agent-cards"></div>
     </div>
 
+    <div id="fl-widget" style="margin:12px 0;padding:10px;background:var(--card);border:1px solid var(--border);border-radius:6px;font-size:12px;color:var(--muted)">
+      Fleet Learning widget — waiting for FL_THRESHOLD_UPDATE event…
+    </div>
+
     <div class="coaching-section">
       <div id="coaching-output"></div>
+    </div>
+
+    <div class="time-machine-section">
+      <div id="time-machine-panel"></div>
     </div>
 
     <div class="mcp-log-full" id="mcp-log-full">
@@ -322,7 +347,17 @@
 <script src="js/ui/alert_audio.js?v=5"></script>
 <script src="js/ui/hud_renderer.js?v=5"></script>
 <script src="js/ui/health_monitor.js?v=5"></script>
+<script src="js/ui/time_machine.js?v=1"></script>
 <script src="js/game/driving_game.js?v=5"></script>
+<script>
+  // Load the 3D game on top of the 2D one, unless ?game=2d forces the legacy renderer.
+  // The 3D module overrides window.DrivingGame, so main.js picks up whichever loaded last.
+  // document.write keeps the include synchronous so main.js runs after the 3D class exists.
+  (function(){
+    if (new URLSearchParams(location.search).get('game') === '2d') return;
+    document.write('<script src="js/game/driving_game_3d.js?v=6"><\/script>');
+  })();
+</script>
 <script src="js/main.js?v=5"></script>
 
 <script>
